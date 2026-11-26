@@ -1906,6 +1906,34 @@ textarea.notes-ta{
 .voice-video-tile.cam-off .voice-video-name{background:linear-gradient(transparent,rgba(0,0,0,.35));color:var(--text-muted)}
 @media (max-width:600px){.voice-video-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:0}}
 
+/* VOICE-VIDEO-ENLARGE-CSS:BEGIN */
+.voice-video-tile.is-clickable{cursor:zoom-in}
+.voice-video-tile.is-clickable:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.voice-video-backdrop{position:fixed;inset:0;z-index:100050;background:rgba(0,0,0,.82);display:flex;align-items:stretch;justify-content:stretch;padding:16px;box-sizing:border-box}
+.voice-video-panel{position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px}
+.voice-video-overlay-grid{flex:1;min-height:0;display:grid;gap:10px;grid-template-columns:repeat(var(--vv-cols,1),minmax(0,1fr));grid-template-rows:repeat(var(--vv-rows,1),minmax(0,1fr))}
+.voice-video-overlay-grid .voice-video-tile{aspect-ratio:auto;width:100%;height:100%;min-width:0;min-height:0;border-radius:12px;background:#000;cursor:zoom-out}
+.voice-video-overlay-grid.is-primary .voice-video-tile{cursor:zoom-in}
+.voice-video-overlay-grid .voice-video-tile video{object-fit:contain}
+.voice-video-overlay-grid .voice-video-av{width:72px;height:72px;font-size:32px}
+.voice-video-overlay-grid .voice-video-off{font-size:13px}
+.voice-video-overlay-grid .voice-video-ph{padding-bottom:28px;gap:8px}
+.voice-video-overlay-grid .voice-video-name{font-size:13px;padding:18px 10px 6px}
+.voice-video-overlay-grid .voice-video-badge{font-size:12px}
+.voice-video-close{position:absolute;top:0;right:0;z-index:2;width:40px;height:40px;border-radius:50%;border:1px solid var(--border);background:rgba(15,23,42,.92);color:#fff;font-size:20px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.voice-video-close:hover{background:rgba(51,65,85,.95)}
+.voice-video-controls{flex-shrink:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.voice-video-controls .notes-btn{min-width:96px}
+.voice-video-controls .notes-btn.voice-cam-active{border-color:var(--accent);background:rgba(34,197,94,0.14)}
+.voice-video-hint{position:absolute;top:0;left:0;max-width:calc(100% - 56px);font-size:12px;color:rgba(255,255,255,.75);padding:10px 4px;pointer-events:none}
+@media (max-width:600px){
+  .voice-video-backdrop{padding:8px}
+  .voice-video-overlay-grid{grid-template-columns:repeat(var(--vv-cols-sm,1),minmax(0,1fr));grid-template-rows:repeat(var(--vv-rows-sm,1),minmax(0,1fr));gap:6px}
+  .voice-video-overlay-grid .voice-video-av{width:44px;height:44px;font-size:20px}
+  .voice-video-controls .notes-btn{min-width:0;flex:1 1 30%}
+}
+/* VOICE-VIDEO-ENLARGE-CSS:END */
+
 .chat-cat-head{
   display:flex;align-items:center;gap:4px;width:100%;
   font-size:11px;font-weight:800;color:var(--text-muted);
@@ -13625,7 +13653,9 @@ const VoiceVideoTile = React.memo(function VoiceVideoTile({
   stream,
   cameraOn,
   speaking,
-  isSelf
+  isSelf,
+  onClick,
+  participantId
 }) {
   const vref = useRef(null);
   // Assign srcObject only when the stream actually changes; the <video> element
@@ -13655,10 +13685,30 @@ const VoiceVideoTile = React.memo(function VoiceVideoTile({
       className={
         "voice-video-tile" +
         (cameraOn ? " cam-on" : " cam-off") +
-        (speaking ? " voice-speaking" : "")
+        (speaking ? " voice-speaking" : "") +
+        (onClick ? " is-clickable" : "")
       }
       data-cam={cameraOn ? "on" : "off"}
+      data-participant-id={participantId || undefined}
       title={name + (cameraOn ? " · camera on" : " · camera off")}
+      {...(onClick
+        ? {
+            role: "button",
+            tabIndex: 0,
+            "aria-label": name + (cameraOn ? " · camera on" : " · camera off") + " — click to enlarge",
+            onClick: (e) => {
+              e.stopPropagation(); // never reach the backdrop-dismiss handler
+              onClick(participantId);
+            },
+            onKeyDown: (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onClick(participantId);
+              }
+            }
+          }
+        : {})}
     >
       <video
         ref={vref}
@@ -13693,7 +13743,7 @@ const VoiceVideoTile = React.memo(function VoiceVideoTile({
   );
 });
 
-function VoiceVideoGrid({ selfName, selfAvatar, selfStream, selfCameraOn, selfSpeaking, peers, avatarMap }) {
+function VoiceVideoGrid({ selfName, selfAvatar, selfStream, selfCameraOn, selfSpeaking, peers, avatarMap, onTileClick }) {
   return (
     <div className="voice-video-grid" data-testid="voice-video-grid">
       <VoiceVideoTile
@@ -13704,6 +13754,8 @@ function VoiceVideoGrid({ selfName, selfAvatar, selfStream, selfCameraOn, selfSp
         cameraOn={selfCameraOn}
         speaking={selfSpeaking}
         isSelf={true}
+        participantId={VOICE_SELF_ID}
+        onClick={onTileClick}
       />
       {peers.map(p => (
         <VoiceVideoTile
@@ -13714,9 +13766,230 @@ function VoiceVideoGrid({ selfName, selfAvatar, selfStream, selfCameraOn, selfSp
           cameraOn={!!p.camera}
           speaking={!!p.speaking}
           isSelf={false}
+          participantId={p.email}
+          onClick={onTileClick}
         />
       ))}
     </div>
+  );
+}
+
+// ---- Two-stage enlargement -------------------------------------------------
+// View model: { mode: "normal" | "primary" | "secondary", selectedId }.
+// Pure functions so the state machine is easy to test; no media/RTC objects are
+// touched here. The overlay renders its OWN <video> elements bound to the same
+// MediaStream objects, so the sidebar tiles (and every RTCPeerConnection,
+// track and stream) keep running untouched while enlarged.
+const VOICE_SELF_ID = "__self__";
+const VOICE_VIEW_NORMAL = { mode: "normal", selectedId: null };
+function voiceViewReduce(view, action, participantIds) {
+  const ids = participantIds || [];
+  switch (action.type) {
+    case "open": // normal -> primary
+      return ids.length ? { mode: "primary", selectedId: null } : VOICE_VIEW_NORMAL;
+    case "select": { // primary/secondary -> secondary on that participant
+      if (!ids.includes(action.id)) return view;
+      if (view.mode === "secondary" && view.selectedId === action.id) {
+        return { mode: "primary", selectedId: null }; // click maximized feed -> grid
+      }
+      return { mode: "secondary", selectedId: action.id };
+    }
+    case "back":
+      return view.mode === "secondary" ? { mode: "primary", selectedId: null } : view;
+    case "close":
+      return VOICE_VIEW_NORMAL;
+    case "sync": { // participants changed (join/leave)
+      if (view.mode === "normal") return view;
+      if (!ids.length) return VOICE_VIEW_NORMAL;
+      if (view.mode === "secondary" && !ids.includes(view.selectedId)) {
+        return { mode: "primary", selectedId: null };
+      }
+      return view;
+    }
+    default:
+      return view;
+  }
+}
+function voiceOverlayCols(n) {
+  if (n <= 1) return 1;
+  if (n <= 4) return 2;
+  if (n <= 9) return 3;
+  return 4;
+}
+
+function VoiceVideoOverlay({ mode, participants, selectedId, onSelect, onClose, controls }) {
+  const closeRef = useRef(null);
+  useEffect(() => {
+    if (closeRef.current) {
+      try { closeRef.current.focus(); } catch (_) {}
+    }
+  }, []);
+  const sel = mode === "secondary" ? participants.find(p => p.id === selectedId) : null;
+  const shown = sel ? [sel] : participants;
+  const n = shown.length;
+  const cols = voiceOverlayCols(n);
+  const colsSm = n <= 2 ? 1 : 2;
+  const gridStyle = {
+    "--vv-cols": cols,
+    "--vv-rows": Math.max(1, Math.ceil(n / cols)),
+    "--vv-cols-sm": colsSm,
+    "--vv-rows-sm": Math.max(1, Math.ceil(n / colsSm))
+  };
+  const node = (
+    <div
+      className="voice-video-backdrop"
+      data-testid="voice-video-backdrop"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        className="voice-video-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Enlarged video"
+        data-testid="voice-video-overlay"
+        data-mode={mode}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="voice-video-hint">
+          {sel ? "Click the video to see everyone" : "Click a video to maximize it"}
+        </div>
+        <button
+          ref={closeRef}
+          type="button"
+          className="voice-video-close"
+          data-testid="voice-video-close"
+          aria-label="Close enlarged video"
+          title="Close (Esc)"
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+        >
+          ✕
+        </button>
+        <div
+          className={"voice-video-overlay-grid " + (sel ? "is-secondary" : "is-primary")}
+          data-testid="voice-video-overlay-grid"
+          style={gridStyle}
+        >
+          {shown.map(p => (
+            <VoiceVideoTile
+              key={p.id}
+              name={p.name}
+              avatarUrl={p.avatarUrl}
+              stream={p.stream}
+              cameraOn={p.cameraOn}
+              speaking={p.speaking}
+              isSelf={p.isSelf}
+              participantId={p.id}
+              onClick={onSelect}
+            />
+          ))}
+        </div>
+        {controls}
+      </div>
+    </div>
+  );
+  return ReactDOM.createPortal(node, document.body);
+}
+
+// Owns the enlargement view state. Rendered whenever the user is in voice, so
+// the overlay survives the sidebar grid unmounting (e.g. everyone's camera off).
+function VoiceVideoSection({
+  selfName, selfAvatar, selfStream, selfCameraOn, selfSpeaking, peers, avatarMap,
+  showGrid, voiceMuted, voiceDeafened, voiceCamBusy,
+  onToggleMute, onToggleCamera, onToggleDeafen
+}) {
+  const [view, setView] = useState(VOICE_VIEW_NORMAL);
+  const participants = [
+    {
+      id: VOICE_SELF_ID, name: selfName, avatarUrl: selfAvatar, stream: selfStream,
+      cameraOn: selfCameraOn, speaking: selfSpeaking, isSelf: true
+    },
+    ...peers.map(p => ({
+      id: p.email,
+      name: p.displayName || p.email,
+      avatarUrl: (avatarMap || {})[String(p.email || "").toLowerCase()] || "",
+      stream: p.videoStream || null,
+      cameraOn: !!p.camera,
+      speaking: !!p.speaking,
+      isSelf: false
+    }))
+  ];
+  const idsKey = participants.map(p => p.id).join("\u0001");
+  const idsRef = useRef([]);
+  idsRef.current = participants.map(p => p.id);
+  // Join/leave handling: commit the corrected state (selected participant left
+  // -> primary; nobody left -> normal).
+  useEffect(() => {
+    setView(v => voiceViewReduce(v, { type: "sync" }, idsRef.current));
+  }, [idsKey]);
+  // Derive during render too, so a departed participant never renders a blank frame.
+  const eff = voiceViewReduce(view, { type: "sync" }, idsRef.current);
+  const open = eff.mode !== "normal";
+  const close = useCallback(() => setView(VOICE_VIEW_NORMAL), []);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, close]);
+  const onSelect = useCallback((id) => {
+    setView(v => voiceViewReduce(v, { type: "select", id }, idsRef.current));
+  }, []);
+  const onGridTile = useCallback((id) => {
+    setView(v => (v.mode === "normal"
+      ? voiceViewReduce(v, { type: "open" }, idsRef.current)
+      : v));
+  }, []);
+  const controls = (
+    <div className="voice-video-controls" data-testid="voice-video-controls">
+      <button type="button" className="notes-btn" data-testid="vv-mute" onClick={onToggleMute}>
+        {voiceMuted ? "🔇 Unmute" : "🎤 Mute"}
+      </button>
+      <button
+        type="button"
+        className={"notes-btn" + (selfCameraOn ? " voice-cam-active" : "")}
+        data-testid="vv-camera"
+        onClick={onToggleCamera}
+        disabled={voiceCamBusy}
+        aria-pressed={selfCameraOn}
+      >
+        {voiceCamBusy ? "📷 …" : selfCameraOn ? "📹 Stop cam" : "📷 Camera"}
+      </button>
+      <button type="button" className="notes-btn" data-testid="vv-deafen" onClick={onToggleDeafen}>
+        {voiceDeafened ? "🔊 Undeafen" : "🎧 Deafen"}
+      </button>
+    </div>
+  );
+  return (
+    <>
+      {showGrid && (
+        <VoiceVideoGrid
+          selfName={selfName}
+          selfAvatar={selfAvatar}
+          selfStream={selfStream}
+          selfCameraOn={selfCameraOn}
+          selfSpeaking={selfSpeaking}
+          peers={peers}
+          avatarMap={avatarMap}
+          onTileClick={onGridTile}
+        />
+      )}
+      {open && (
+        <VoiceVideoOverlay
+          mode={eff.mode}
+          participants={participants}
+          selectedId={eff.selectedId}
+          onSelect={onSelect}
+          onClose={close}
+          controls={controls}
+        />
+      )}
+    </>
   );
 }
 // VOICE-VIDEO-COMPONENTS:END
@@ -18846,8 +19119,8 @@ function ChatAppInner({ openApp }) {
             </span>
           </div>
         ))}
-        {inVoice && (voiceCamOn || voicePeers.some(p => p.camera)) && (
-          <VoiceVideoGrid
+        {inVoice && (
+          <VoiceVideoSection
             selfName={displayName || userEmail || "You"}
             selfAvatar={avatarMap[String(userEmail || "").toLowerCase()] || ""}
             selfStream={localVideoStream}
@@ -18855,6 +19128,13 @@ function ChatAppInner({ openApp }) {
             selfSpeaking={iAmSpeaking}
             peers={voicePeers}
             avatarMap={avatarMap}
+            showGrid={voiceCamOn || voicePeers.some(p => p.camera)}
+            voiceMuted={voiceMuted}
+            voiceDeafened={voiceDeafened}
+            voiceCamBusy={voiceCamBusy}
+            onToggleMute={toggleVoiceMute}
+            onToggleCamera={toggleVoiceCamera}
+            onToggleDeafen={toggleVoiceDeafen}
           />
         )}
 
