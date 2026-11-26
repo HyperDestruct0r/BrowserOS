@@ -1888,6 +1888,23 @@ textarea.notes-ta{
   border-radius:8px;font-size:11px;color:var(--text-muted);
 }
 .voice-peer.is-speaking{color:var(--text);background:rgba(34,197,94,0.12)}
+.voice-cam-note{margin-top:6px;font-size:10px;line-height:1.3;color:#f87171}
+.voice-dock button.voice-cam-active{border-color:var(--accent);background:rgba(34,197,94,0.14)}
+.voice-dock button:disabled{opacity:.6;cursor:default}
+.voice-video-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;margin:6px 0 4px 12px}
+.voice-video-tile{position:relative;aspect-ratio:4/3;border-radius:8px;overflow:hidden;background:var(--surface2,#0b1220);border:1px solid var(--border)}
+.voice-video-tile.cam-on{border-color:var(--accent)}
+.voice-video-tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+.voice-video-tile video.mirror{transform:scaleX(-1)}
+.voice-video-ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding-bottom:16px;box-sizing:border-box;color:var(--text-muted)}
+.voice-video-av{width:30px;height:30px;border-radius:50%;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;background:var(--surface);border:1px solid var(--border);font-weight:800;font-size:15px;color:var(--text)}
+.voice-video-av img{width:100%;height:100%;object-fit:cover}
+.voice-video-off{font-size:9px;letter-spacing:.02em}
+.voice-video-name{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:4px;padding:10px 6px 3px;font-size:10px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.72));pointer-events:none}
+.voice-video-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.voice-video-badge{font-size:9px;flex-shrink:0}
+.voice-video-tile.cam-off .voice-video-name{background:linear-gradient(transparent,rgba(0,0,0,.35));color:var(--text-muted)}
+@media (max-width:600px){.voice-video-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:0}}
 
 .chat-cat-head{
   display:flex;align-items:center;gap:4px;width:100%;
@@ -13601,6 +13618,109 @@ class ChatErrorBoundary extends React.Component {
   }
 }
 
+// VOICE-VIDEO-COMPONENTS:BEGIN
+const VoiceVideoTile = React.memo(function VoiceVideoTile({
+  name,
+  avatarUrl,
+  stream,
+  cameraOn,
+  speaking,
+  isSelf
+}) {
+  const vref = useRef(null);
+  // Assign srcObject only when the stream actually changes; the <video> element
+  // itself is never recreated while the participant stays in the call.
+  useEffect(() => {
+    const v = vref.current;
+    if (!v) return;
+    if (v.srcObject !== (stream || null)) v.srcObject = stream || null;
+    if (stream && cameraOn) {
+      const p = v.play();
+      if (p && p.catch) p.catch(() => {});
+    }
+  }, [stream, cameraOn]);
+  useEffect(() => {
+    const v = vref.current;
+    return () => {
+      if (v) {
+        try { v.pause(); } catch (_) {}
+        v.srcObject = null;
+      }
+    };
+  }, []);
+  const showVideo = !!(cameraOn && stream);
+  const initial = String(name || "?").trim().charAt(0).toUpperCase() || "?";
+  return (
+    <div
+      className={
+        "voice-video-tile" +
+        (cameraOn ? " cam-on" : " cam-off") +
+        (speaking ? " voice-speaking" : "")
+      }
+      data-cam={cameraOn ? "on" : "off"}
+      title={name + (cameraOn ? " · camera on" : " · camera off")}
+    >
+      <video
+        ref={vref}
+        className={isSelf ? "mirror" : ""}
+        autoPlay
+        playsInline
+        muted
+        style={{ display: showVideo ? "block" : "none" }}
+      />
+      {!showVideo && (
+        <div className="voice-video-ph">
+          <span className="voice-video-av">
+            {avatarUrl ? (
+              <img src={avatarUrl} alt="" />
+            ) : (
+              initial
+            )}
+          </span>
+          <span className="voice-video-off">
+            {cameraOn ? "Starting…" : "Camera off"}
+          </span>
+        </div>
+      )}
+      <div className="voice-video-name">
+        <span className="voice-video-badge">{cameraOn ? "📷" : "🚫"}</span>
+        <span className="voice-video-label">
+          {name}
+          {isSelf ? " (you)" : ""}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+function VoiceVideoGrid({ selfName, selfAvatar, selfStream, selfCameraOn, selfSpeaking, peers, avatarMap }) {
+  return (
+    <div className="voice-video-grid" data-testid="voice-video-grid">
+      <VoiceVideoTile
+        key="__self__"
+        name={selfName}
+        avatarUrl={selfAvatar}
+        stream={selfStream}
+        cameraOn={selfCameraOn}
+        speaking={selfSpeaking}
+        isSelf={true}
+      />
+      {peers.map(p => (
+        <VoiceVideoTile
+          key={p.email}
+          name={p.displayName || p.email}
+          avatarUrl={(avatarMap || {})[String(p.email || "").toLowerCase()] || ""}
+          stream={p.videoStream || null}
+          cameraOn={!!p.camera}
+          speaking={!!p.speaking}
+          isSelf={false}
+        />
+      ))}
+    </div>
+  );
+}
+// VOICE-VIDEO-COMPONENTS:END
+
 function ChatApp(props) {
   if (typeof hasProAccess === "function" && !hasProAccess()) {
     return (
@@ -13725,6 +13845,23 @@ function ChatAppInner({ openApp }) {
   const [voiceStatus, setVoiceStatus] = useState("disconnected");
   const [voicePeers, setVoicePeers] = useState([]); // { email, displayName, speaking }
   const [iAmSpeaking, setIAmSpeaking] = useState(false);
+  // VOICE-VIDEO-STATE:BEGIN
+  const [voiceCamOn, setVoiceCamOn] = useState(false);
+  const [voiceCamBusy, setVoiceCamBusy] = useState(false);
+  const [voiceCamError, setVoiceCamError] = useState("");
+  const [localVideoStream, setLocalVideoStream] = useState(null);
+  const camTrackRef = useRef(null); // live local camera MediaStreamTrack
+  const camStreamRef = useRef(null); // MediaStream wrapping it (local preview)
+  const camOnRef = useRef(false);
+  const camBusyRef = useRef(false);
+  const camSeqRef = useRef(0); // bumped on stop/leave so a pending getUserMedia can't resurrect the camera
+  const camTsRef = useRef(0); // monotonic timestamp of the last local camera change
+  const peerCamRef = useRef({}); // email -> { on, ts } latest known remote camera state
+  const voiceRetryRef = useRef({}); // email -> reconnect attempts
+  const earlyIceRef = useRef({}); // email -> ICE candidates that arrived before their offer
+  const voiceJoinLockRef = useRef(false);
+  const leaveVoiceRef = useRef(null); // always points at the newest leaveVoice closure
+  // VOICE-VIDEO-STATE:END
   const [deleteConfirm, setDeleteConfirm] = useState(null); // message object
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [pinnedMsgs, setPinnedMsgs] = useState([]);
@@ -15480,8 +15617,62 @@ function ChatAppInner({ openApp }) {
   };
 
 
+  // VOICE-ENGINE:BEGIN
   const VOICE_ROOM = "general";
   const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
+  const VOICE_SIGNAL_TYPES = ["join", "leave", "speaking", "camera", "offer", "answer", "ice", "retry"];
+  // Modest camera defaults for small P2P calls (2-4 people): 640x360 @ ~24fps.
+  const VOICE_VIDEO_CONSTRAINTS = {
+    width: { ideal: 640, max: 1280 },
+    height: { ideal: 360, max: 720 },
+    frameRate: { ideal: 24, max: 30 },
+    facingMode: "user"
+  };
+
+  // Every voice signal is scoped to VOICE_ROOM and sent through one helper.
+  const sendVoiceSignal = (payload) => {
+    const ch = voiceSigRef.current;
+    if (!ch) return Promise.resolve();
+    try {
+      return Promise.resolve(
+        ch.send({
+          type: "broadcast",
+          event: "signal",
+          payload: Object.assign({ room: VOICE_ROOM, from: userEmail }, payload)
+        })
+      ).catch(() => {});
+    } catch (_) {
+      return Promise.resolve();
+    }
+  };
+
+  // Returns the normalized (lower-case) sender email, or null if the message is
+  // malformed, from ourselves, for another room, or addressed to someone else.
+  const validateVoiceSignal = (p) => {
+    if (!p || typeof p !== "object") return null;
+    if (p.room !== undefined && p.room !== VOICE_ROOM) return null;
+    if (VOICE_SIGNAL_TYPES.indexOf(p.type) < 0) return null;
+    if (typeof p.from !== "string" || !p.from || p.from.length > 254) return null;
+    const me = String(userEmail || "").toLowerCase();
+    const from = p.from.toLowerCase();
+    if (!from || from === me) return null;
+    const t = p.type;
+    if (t === "offer" || t === "answer" || t === "ice" || t === "retry") {
+      if (typeof p.to !== "string" || p.to.toLowerCase() !== me) return null;
+    }
+    if (t === "offer" || t === "answer") {
+      if (!p.sdp || typeof p.sdp !== "object") return null;
+      if (p.sdp.type !== t || typeof p.sdp.sdp !== "string" || p.sdp.sdp.length > 100000) return null;
+    }
+    if (t === "ice") {
+      if (!p.candidate || typeof p.candidate !== "object") return null;
+      if (typeof p.candidate.candidate !== "string" || p.candidate.candidate.length > 2000) return null;
+    }
+    if (t === "camera" && typeof p.camera !== "boolean") return null;
+    return from;
+  };
+
+  const cleanVoiceName = (v) => (typeof v === "string" ? v.trim().slice(0, 64) : "");
 
   const stopVad = () => {
     if (vadRef.current) {
@@ -15513,40 +15704,139 @@ function ChatAppInner({ openApp }) {
         if (now !== speaking) {
           speaking = now;
           setIAmSpeaking(now);
-          const ch = voiceSigRef.current;
-          if (ch) {
-            ch.send({
-              type: "broadcast",
-              event: "signal",
-              payload: {
-                type: "speaking",
-                from: userEmail,
-                speaking: now
-              }
-            }).catch(() => {});
-          }
+          sendVoiceSignal({ type: "speaking", speaking: now });
         }
-        vadRef.current.raf = requestAnimationFrame(tick);
+        if (vadRef.current) vadRef.current.raf = requestAnimationFrame(tick);
       };
       vadRef.current = { ctx, analyser, raf: 0 };
       tick();
     } catch (_) {}
   };
 
-  const removePeer = (email) => {
-    const p = peersRef.current[email];
-    if (!p) return;
-    try {
-      p.pc.close();
-    } catch (_) {}
-    try {
-      if (p.audio && p.audio.parentNode) p.audio.parentNode.removeChild(p.audio);
-    } catch (_) {}
-    delete peersRef.current[email];
-    setVoicePeers(prev => prev.filter(x => x.email !== email));
+  const patchPeer = (email, patch) => {
+    setVoicePeers(prev => {
+      let found = false;
+      const next = prev.map(p => {
+        if (p.email !== email) return p;
+        found = true;
+        return { ...p, ...patch };
+      });
+      return found ? next : prev;
+    });
   };
 
-  const ensurePeer = async (peerEmail, polite) => {
+  // Remote camera state: newest timestamp per sender wins, whether it arrived by
+  // broadcast or by presence, so a late/duplicated message can't flip it back.
+  const applyRemoteCamera = (email, on, ts) => {
+    const t = Number(ts) || 0;
+    const cur = peerCamRef.current[email];
+    if (cur && cur.ts && t < cur.ts) return;
+    peerCamRef.current[email] = { on: !!on, ts: t || (cur ? cur.ts : 0) };
+    patchPeer(email, { camera: !!on });
+  };
+
+  const voicePresenceMeta = () => ({
+    email: userEmail,
+    displayName: displayName || userEmail,
+    room: VOICE_ROOM,
+    camera: camOnRef.current,
+    camTs: camTsRef.current
+  });
+
+  const broadcastCamState = () => {
+    sendVoiceSignal({ type: "camera", camera: camOnRef.current, ts: camTsRef.current });
+  };
+
+  const publishCamState = (on) => {
+    camTsRef.current = Math.max(Date.now(), camTsRef.current + 1);
+    broadcastCamState();
+    const ch = voiceSigRef.current;
+    if (ch) {
+      try {
+        Promise.resolve(ch.track(voicePresenceMeta())).catch(() => {});
+      } catch (_) {}
+    }
+  };
+
+  const isPeerPresent = (email) => {
+    const ch = voiceSigRef.current;
+    if (!ch) return false;
+    try {
+      return Object.values(ch.presenceState() || {}).some(arr =>
+        (arr || []).some(u => String((u && u.email) || "").toLowerCase() === email)
+      );
+    } catch (_) {
+      return false;
+    }
+  };
+
+  // keepTile=true tears down only the connection (participant stays listed);
+  // otherwise the participant and their remembered camera state are removed.
+  const removePeer = (email, keepTile) => {
+    const p = peersRef.current[email];
+    if (p) {
+      delete peersRef.current[email];
+      p.closed = true;
+      if (p.discTimer) clearTimeout(p.discTimer);
+      if (p.vad) {
+        try {
+          if (p.vad.raf) cancelAnimationFrame(p.vad.raf);
+          if (p.vad.ctx) p.vad.ctx.close();
+        } catch (_) {}
+        p.vad = null;
+      }
+      try {
+        p.pc.ontrack = null;
+        p.pc.onicecandidate = null;
+        p.pc.onconnectionstatechange = null;
+      } catch (_) {}
+      try {
+        p.pc.close();
+      } catch (_) {}
+      try {
+        p.audio.srcObject = null;
+        if (p.audio.parentNode) p.audio.parentNode.removeChild(p.audio);
+      } catch (_) {}
+      p.videoStream = null;
+      p.videoSender = null;
+      p.pendingIce = [];
+    }
+    if (keepTile) {
+      patchPeer(email, { videoStream: null });
+    } else {
+      delete peerCamRef.current[email];
+      delete earlyIceRef.current[email];
+      setVoicePeers(prev => prev.filter(x => x.email !== email));
+    }
+  };
+
+  // The video transceiver is created by the offerer (pre-negotiated sendrecv).
+  // On the answering side the transceiver is created by setRemoteDescription as
+  // recvonly, so flip it to sendrecv before createAnswer and remember its sender.
+  const prepareVideoSender = (entry) => {
+    if (entry.videoSender) return;
+    try {
+      const tr = entry.pc.getTransceivers().find(
+        t => t.receiver && t.receiver.track && t.receiver.track.kind === "video"
+      );
+      if (!tr) return;
+      if (tr.direction === "recvonly" || tr.direction === "inactive") tr.direction = "sendrecv";
+      entry.videoSender = tr.sender;
+      if (camTrackRef.current) tr.sender.replaceTrack(camTrackRef.current).catch(() => {});
+    } catch (_) {}
+  };
+
+  const flushPendingIce = async (entry) => {
+    const q = entry.pendingIce || [];
+    entry.pendingIce = [];
+    for (let i = 0; i < q.length; i++) {
+      try {
+        await entry.pc.addIceCandidate(q[i]);
+      } catch (_) {}
+    }
+  };
+
+  const ensurePeer = async (peerEmail, asOfferer) => {
     if (!peerEmail || peerEmail === userEmail) return null;
     if (peersRef.current[peerEmail]) return peersRef.current[peerEmail];
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
@@ -15555,9 +15845,23 @@ function ChatAppInner({ openApp }) {
     audio.playsInline = true;
     audio.style.display = "none";
     document.body.appendChild(audio);
-    const entry = { pc, audio, polite: !!polite };
+    delete earlyIceRef.current[peerEmail];
+    const entry = {
+      pc,
+      audio,
+      offerer: !!asOfferer,
+      makingOffer: false,
+      pendingIce: (earlyIceRef.current[peerEmail] || []).slice(0, 64),
+      videoSender: null,
+      videoStream: null,
+      vad: null,
+      discTimer: 0,
+      closed: false,
+      createdAt: Date.now()
+    };
     peersRef.current[peerEmail] = entry;
 
+    // localStreamRef holds the microphone only; camera lives in camStreamRef.
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(t => {
         try {
@@ -15566,23 +15870,41 @@ function ChatAppInner({ openApp }) {
       });
     }
 
+    if (asOfferer) {
+      try {
+        const tr = pc.addTransceiver("video", { direction: "sendrecv" });
+        entry.videoSender = tr.sender;
+        // Someone joining while our camera is already on gets video immediately.
+        if (camTrackRef.current) tr.sender.replaceTrack(camTrackRef.current).catch(() => {});
+      } catch (_) {}
+    }
+
     pc.ontrack = ev => {
+      if (peersRef.current[peerEmail] !== entry) return;
+      if (ev.track && ev.track.kind === "video") {
+        const vs = new MediaStream([ev.track]);
+        entry.videoStream = vs;
+        patchPeer(peerEmail, { videoStream: vs });
+        return;
+      }
       if (ev.streams && ev.streams[0]) {
         audio.srcObject = ev.streams[0];
         audio.muted = voiceDeafenedRef.current;
         // Remote speaking detection
         try {
           const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (Ctx) {
+          if (Ctx && !entry.vad) {
             const ctx = new Ctx();
             const src = ctx.createMediaStreamSource(ev.streams[0]);
             const analyser = ctx.createAnalyser();
             analyser.fftSize = 512;
             src.connect(analyser);
             const data = new Uint8Array(analyser.frequencyBinCount);
+            const vad = { ctx, raf: 0 };
+            entry.vad = vad;
             let speaking = false;
             const tick = () => {
-              if (!peersRef.current[peerEmail]) {
+              if (peersRef.current[peerEmail] !== entry) {
                 try { ctx.close(); } catch (_) {}
                 return;
               }
@@ -15593,13 +15915,9 @@ function ChatAppInner({ openApp }) {
               const now = avg > 16;
               if (now !== speaking) {
                 speaking = now;
-                setVoicePeers(prev =>
-                  prev.map(p =>
-                    p.email === peerEmail ? { ...p, speaking: now } : p
-                  )
-                );
+                patchPeer(peerEmail, { speaking: now });
               }
-              requestAnimationFrame(tick);
+              vad.raf = requestAnimationFrame(tick);
             };
             tick();
           }
@@ -15608,154 +15926,350 @@ function ChatAppInner({ openApp }) {
     };
 
     pc.onicecandidate = ev => {
-      if (!ev.candidate || !voiceSigRef.current) return;
-      voiceSigRef.current
-        .send({
-          type: "broadcast",
-          event: "signal",
-          payload: {
-            type: "ice",
-            from: userEmail,
-            to: peerEmail,
-            candidate: ev.candidate.toJSON()
-          }
-        })
-        .catch(() => {});
+      if (!ev.candidate || peersRef.current[peerEmail] !== entry) return;
+      sendVoiceSignal({ type: "ice", to: peerEmail, candidate: ev.candidate.toJSON() });
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        removePeer(peerEmail);
+      if (peersRef.current[peerEmail] !== entry) return;
+      const st = pc.connectionState;
+      if (entry.discTimer) {
+        clearTimeout(entry.discTimer);
+        entry.discTimer = 0;
       }
+      if (st === "connected") {
+        voiceRetryRef.current[peerEmail] = 0;
+        return;
+      }
+      if (st === "disconnected") {
+        // Often transient; give ICE a few seconds to recover before giving up.
+        entry.discTimer = setTimeout(() => {
+          if (peersRef.current[peerEmail] === entry && pc.connectionState !== "connected") {
+            recoverPeer(peerEmail);
+          }
+        }, 8000);
+        return;
+      }
+      if (st === "failed" || st === "closed") recoverPeer(peerEmail);
     };
 
     setVoicePeers(prev => {
       if (prev.some(x => x.email === peerEmail)) return prev;
-      return [...prev, { email: peerEmail, displayName: peerEmail, speaking: false }];
+      const cam = peerCamRef.current[peerEmail];
+      return [
+        ...prev,
+        {
+          email: peerEmail,
+          displayName: peerEmail,
+          speaking: false,
+          camera: !!(cam && cam.on),
+          videoStream: null
+        }
+      ];
     });
 
     return entry;
   };
 
-  const handleVoiceSignal = async (payload) => {
-    if (!payload || !payload.from || payload.from === userEmail) return;
-    const from = String(payload.from).toLowerCase();
+  const offerToPeer = async (peerEmail) => {
+    if (peersRef.current[peerEmail]) removePeer(peerEmail, true); // fresh session => fresh connection
+    const entry = await ensurePeer(peerEmail, true);
+    if (!entry) return null;
+    entry.makingOffer = true;
+    try {
+      const offer = await entry.pc.createOffer();
+      if (peersRef.current[peerEmail] !== entry) return null;
+      await entry.pc.setLocalDescription(offer);
+      if (peersRef.current[peerEmail] !== entry) return null;
+      await sendVoiceSignal({ type: "offer", to: peerEmail, sdp: entry.pc.localDescription });
+    } catch (_) {
+    } finally {
+      entry.makingOffer = false;
+    }
+    return entry;
+  };
 
-    if (payload.type === "leave") {
+  // Failed/closed connection: clean it up, and (from one deterministic side only)
+  // try a bounded number of fresh offers while the peer is still in the room.
+  const recoverPeer = (peerEmail) => {
+    removePeer(peerEmail, true);
+    const n = (voiceRetryRef.current[peerEmail] || 0) + 1;
+    voiceRetryRef.current[peerEmail] = n;
+    if (n > 3) return;
+    const iOffer = String(userEmail || "").toLowerCase() < peerEmail;
+    setTimeout(() => {
+      if (!voiceSigRef.current || peersRef.current[peerEmail]) return;
+      if (!isPeerPresent(peerEmail)) return;
+      // The other side may not have noticed the failure: ask it to re-offer.
+      if (iOffer) offerToPeer(peerEmail);
+      else sendVoiceSignal({ type: "retry", to: peerEmail });
+    }, 1000 * n);
+  };
+
+  const handleVoiceSignal = async (payload) => {
+    const from = validateVoiceSignal(payload);
+    if (!from) return;
+    const me = String(userEmail || "").toLowerCase();
+    const t = payload.type;
+
+    if (t === "leave") {
       removePeer(from);
       return;
     }
 
-    if (payload.type === "speaking") {
-      setVoicePeers(prev =>
-        prev.map(p =>
-          p.email === from ? { ...p, speaking: !!payload.speaking } : p
-        )
-      );
+    if (t === "speaking") {
+      patchPeer(from, { speaking: !!payload.speaking });
       return;
     }
 
-    if (payload.type === "join") {
-      // Existing members create offer toward the joiner
-      const entry = await ensurePeer(from, true);
-      if (!entry || !voiceSigRef.current) return;
-      try {
-        const offer = await entry.pc.createOffer();
-        await entry.pc.setLocalDescription(offer);
-        await voiceSigRef.current.send({
-          type: "broadcast",
-          event: "signal",
-          payload: {
-            type: "offer",
-            from: userEmail,
-            to: from,
-            sdp: entry.pc.localDescription
-          }
-        });
-      } catch (_) {}
-      setVoicePeers(prev =>
-        prev.map(p =>
-          p.email === from
-            ? { ...p, displayName: payload.displayName || from }
-            : p
-        )
-      );
+    if (t === "camera") {
+      applyRemoteCamera(from, payload.camera, payload.ts);
       return;
     }
 
-    if (payload.type === "offer" && payload.to === userEmail && payload.sdp) {
-      const entry = await ensurePeer(from, false);
+    if (t === "retry") {
+      // Only the lexicographically smaller email ever offers after a failure,
+      // and not again if a fresh connection was just built.
+      const cur = peersRef.current[from];
+      if (me < from && !(cur && Date.now() - cur.createdAt < 3000)) await offerToPeer(from);
+      return;
+    }
+
+    if (t === "join") {
+      // Existing members create the offer toward the joiner.
+      const name = cleanVoiceName(payload.displayName);
+      delete peerCamRef.current[from];
+      await offerToPeer(from);
+      patchPeer(from, { displayName: name || from, camera: false });
+      // Tell the joiner right away if our camera is already on (presence also carries it).
+      if (camOnRef.current) broadcastCamState();
+      return;
+    }
+
+    if (t === "offer") {
+      let entry = peersRef.current[from];
+      if (entry) {
+        const busy = entry.makingOffer || entry.pc.signalingState !== "stable";
+        // Offer glare: the lexicographically larger email keeps its own offer.
+        if (busy && !(me < from)) return;
+        // Polite side (or a stale session): discard our connection, answer on a fresh one.
+        if (busy || entry.pc.remoteDescription) {
+          removePeer(from, true);
+          entry = null;
+        }
+      }
+      if (!entry) entry = await ensurePeer(from, false);
       if (!entry) return;
       try {
         await entry.pc.setRemoteDescription(payload.sdp);
+        if (peersRef.current[from] !== entry) return;
+        prepareVideoSender(entry);
+        await flushPendingIce(entry);
         const answer = await entry.pc.createAnswer();
         await entry.pc.setLocalDescription(answer);
-        await voiceSigRef.current.send({
-          type: "broadcast",
-          event: "signal",
-          payload: {
-            type: "answer",
-            from: userEmail,
-            to: from,
-            sdp: entry.pc.localDescription
-          }
-        });
+        await sendVoiceSignal({ type: "answer", to: from, sdp: entry.pc.localDescription });
       } catch (_) {}
       return;
     }
 
-    if (payload.type === "answer" && payload.to === userEmail && payload.sdp) {
+    if (t === "answer") {
       const entry = peersRef.current[from];
-      if (!entry) return;
+      if (!entry || entry.pc.signalingState !== "have-local-offer") return;
       try {
         await entry.pc.setRemoteDescription(payload.sdp);
+        await flushPendingIce(entry);
       } catch (_) {}
       return;
     }
 
-    if (payload.type === "ice" && payload.to === userEmail && payload.candidate) {
-      const entry = peersRef.current[from] || (await ensurePeer(from, false));
-      if (!entry) return;
+    if (t === "ice") {
+      const entry = peersRef.current[from];
+      if (!entry) {
+        // Candidate arrived before any offer from this peer: buffer it (bounded)
+        // instead of creating a connection/tile for someone who may already be gone.
+        const keys = Object.keys(earlyIceRef.current);
+        if (!earlyIceRef.current[from] && keys.length >= 16) return;
+        const q = earlyIceRef.current[from] || (earlyIceRef.current[from] = []);
+        if (q.length < 64) q.push(payload.candidate);
+        return;
+      }
+      if (!entry.pc.remoteDescription) {
+        // Candidate beat the offer/answer: hold it instead of dropping it.
+        if (entry.pendingIce.length < 64) entry.pendingIce.push(payload.candidate);
+        return;
+      }
       try {
         await entry.pc.addIceCandidate(payload.candidate);
       } catch (_) {}
     }
   };
 
+  // ---- Camera -------------------------------------------------------------
+  const voiceCamErrorMessage = (err) => {
+    const n = err && err.name;
+    if (n === "NotAllowedError" || n === "SecurityError") {
+      return "Camera permission denied. Voice chat is unaffected.";
+    }
+    if (n === "NotFoundError" || n === "OverconstrainedError") return "No camera found.";
+    if (n === "NotReadableError" || n === "AbortError") return "Camera is in use by another app.";
+    return "Could not start the camera.";
+  };
+
+  const stopCamera = (opts) => {
+    camSeqRef.current++; // invalidate any pending enable
+    const track = camTrackRef.current;
+    const stream = camStreamRef.current;
+    camTrackRef.current = null;
+    camStreamRef.current = null;
+    const wasOn = camOnRef.current;
+    camOnRef.current = false;
+    Object.values(peersRef.current).forEach(e => {
+      if (e.videoSender) {
+        try {
+          e.videoSender.replaceTrack(null).catch(() => {});
+        } catch (_) {}
+      }
+    });
+    if (track) track.onended = null;
+    // Stopping every track is what releases the camera hardware (LED off).
+    [track].concat(stream ? stream.getTracks() : []).forEach(t => {
+      if (t) {
+        try {
+          t.stop();
+        } catch (_) {}
+      }
+    });
+    setVoiceCamOn(false);
+    setLocalVideoStream(null);
+    if (wasOn && !(opts && opts.broadcast === false)) publishCamState(false);
+  };
+
+  const startCamera = async () => {
+    if (camOnRef.current || camBusyRef.current) return;
+    if (!voiceSigRef.current || !localStreamRef.current) return; // only while in voice
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setVoiceCamError("Camera is not supported in this browser.");
+      return;
+    }
+    camBusyRef.current = true;
+    setVoiceCamBusy(true);
+    setVoiceCamError("");
+    const seq = ++camSeqRef.current;
+    let stream = null;
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: VOICE_VIDEO_CONSTRAINTS
+        });
+      } catch (e) {
+        if (e && e.name === "OverconstrainedError") {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        } else {
+          throw e;
+        }
+      }
+    } catch (err) {
+      camBusyRef.current = false;
+      setVoiceCamBusy(false);
+      if (seq === camSeqRef.current) setVoiceCamError(voiceCamErrorMessage(err));
+      return; // voice chat is untouched
+    }
+    camBusyRef.current = false;
+    setVoiceCamBusy(false);
+    const track = stream.getVideoTracks()[0];
+    if (!track || seq !== camSeqRef.current || !voiceSigRef.current) {
+      // Left voice (or toggled) while the permission prompt was open.
+      stream.getTracks().forEach(t => {
+        try {
+          t.stop();
+        } catch (_) {}
+      });
+      return;
+    }
+    try {
+      track.contentHint = "motion";
+    } catch (_) {}
+    track.onended = () => {
+      if (camTrackRef.current === track) {
+        setVoiceCamError("Camera disconnected.");
+        stopCamera();
+      }
+    };
+    camTrackRef.current = track;
+    camStreamRef.current = stream;
+    camOnRef.current = true;
+    setLocalVideoStream(stream);
+    setVoiceCamOn(true);
+    Object.values(peersRef.current).forEach(e => {
+      if (e.videoSender) e.videoSender.replaceTrack(track).catch(() => {});
+    });
+    publishCamState(true);
+  };
+
+  const toggleVoiceCamera = () => {
+    try { browserOSPlaySfx("click"); } catch (_) {}
+    if (camOnRef.current) stopCamera();
+    else startCamera();
+  };
+
+  // ---- Leave / join -------------------------------------------------------
   const leaveVoice = async () => {
+    const wasActive = !!(voiceSigRef.current || localStreamRef.current);
     stopVad();
-    Object.keys(peersRef.current).forEach(removePeer);
+    stopCamera({ broadcast: false });
+    Object.keys(peersRef.current).forEach(em => removePeer(em));
     peersRef.current = {};
+    peerCamRef.current = {};
+    earlyIceRef.current = {};
+    voiceRetryRef.current = {};
+    camTsRef.current = 0;
+    camBusyRef.current = false;
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(t => t.stop());
       localStreamRef.current = null;
     }
     const client = getSupabaseClient();
-    if (voiceSigRef.current && client) {
+    const ch = voiceSigRef.current;
+    voiceSigRef.current = null;
+    if (ch && client) {
       try {
-        await voiceSigRef.current.send({
+        await ch.send({
           type: "broadcast",
           event: "signal",
-          payload: { type: "leave", from: userEmail }
+          payload: { type: "leave", room: VOICE_ROOM, from: userEmail }
         });
       } catch (_) {}
       try {
-        await client.removeChannel(voiceSigRef.current);
+        await client.removeChannel(ch);
       } catch (_) {}
     }
-    voiceSigRef.current = null;
     setInVoice(false);
     setVoiceStatus("disconnected");
     setVoicePeers([]);
     setVoiceMuted(false);
     setVoiceDeafened(false);
-    try { browserOSPlaySfx("leave"); } catch (_) {}
+    setVoiceCamBusy(false);
+    setVoiceCamError("");
+    if (wasActive) {
+      try { browserOSPlaySfx("leave"); } catch (_) {}
+    }
     voiceMutedRef.current = false;
     voiceDeafenedRef.current = false;
   };
+  leaveVoiceRef.current = leaveVoice;
 
   const joinVoice = async () => {
-    if (inVoice) return;
+    if (inVoice || voiceJoinLockRef.current || voiceSigRef.current || localStreamRef.current) return;
+    voiceJoinLockRef.current = true;
+    try {
+      await joinVoiceInner();
+    } finally {
+      voiceJoinLockRef.current = false;
+    }
+  };
+
+  const joinVoiceInner = async () => {
     const client = getSupabaseClient();
     if (!client) {
       setError("Supabase required for voice chat.");
@@ -15781,6 +16295,7 @@ function ChatAppInner({ openApp }) {
     }
     localStreamRef.current = stream;
     startVad(stream);
+    const me = String(userEmail || "").toLowerCase();
 
     const ch = client.channel("voice:" + VOICE_ROOM, {
       config: {
@@ -15795,15 +16310,14 @@ function ChatAppInner({ openApp }) {
       try {
         const state = ch.presenceState();
         const list = [];
+        const seen = {};
         Object.values(state || {}).forEach(arr => {
           (arr || []).forEach(u => {
-            const em = String(u.email || "").toLowerCase();
-            if (!em || em === userEmail) return;
-            list.push({
-              email: em,
-              displayName: u.displayName || em,
-              speaking: false
-            });
+            const em = String((u && u.email) || "").toLowerCase();
+            if (!em || em === me || seen[em]) return;
+            seen[em] = true;
+            if (typeof u.camera === "boolean") applyRemoteCamera(em, u.camera, u.camTs);
+            list.push({ email: em, displayName: cleanVoiceName(u.displayName) || em });
           });
         });
         setVoicePeers(prev => {
@@ -15811,23 +16325,48 @@ function ChatAppInner({ openApp }) {
           prev.forEach(p => {
             speakMap[p.email] = p.speaking;
           });
-          return list.map(p => ({
-            ...p,
-            speaking: !!speakMap[p.email]
-          }));
+          return list.map(p => {
+            const cam = peerCamRef.current[p.email];
+            const live = peersRef.current[p.email];
+            return {
+              email: p.email,
+              displayName: p.displayName,
+              speaking: !!speakMap[p.email],
+              camera: !!(cam && cam.on),
+              videoStream: (live && live.videoStream) || null
+            };
+          });
+        });
+        // Drop half-open connections to people who are no longer in the room.
+        Object.keys(peersRef.current).forEach(em => {
+          const e = peersRef.current[em];
+          if (!seen[em] && Date.now() - e.createdAt > 15000 && e.pc.connectionState !== "connected") {
+            removePeer(em);
+          }
+        });
+      } catch (_) {}
+    });
+    // Ungraceful exits (tab crash, network loss) never send "leave"; presence does.
+    ch.on("presence", { event: "leave" }, ({ key, leftPresences }) => {
+      try {
+        const st = ch.presenceState() || {};
+        (leftPresences || []).forEach(u => {
+          const em = String((u && u.email) || key || "").toLowerCase();
+          if (!em || em === me) return;
+          const still = Object.values(st).some(arr =>
+            (arr || []).some(x => String((x && x.email) || "").toLowerCase() === em)
+          );
+          if (!still) removePeer(em);
         });
       } catch (_) {}
     });
 
-    const sub = await ch.subscribe(async status => {
+    voiceSigRef.current = ch;
+    await ch.subscribe(async status => {
       if (status === "SUBSCRIBED") {
         voiceSigRef.current = ch;
         try {
-          await ch.track({
-            email: userEmail,
-            displayName: displayName || userEmail,
-            room: VOICE_ROOM
-          });
+          await ch.track(voicePresenceMeta());
         } catch (_) {}
         try {
           await ch.send({
@@ -15835,6 +16374,7 @@ function ChatAppInner({ openApp }) {
             event: "signal",
             payload: {
               type: "join",
+              room: VOICE_ROOM,
               from: userEmail,
               displayName: displayName || userEmail
             }
@@ -15849,7 +16389,6 @@ function ChatAppInner({ openApp }) {
         setError("Voice signaling channel error.");
       }
     });
-    voiceSigRef.current = ch;
   };
 
   const toggleVoiceMute = () => {
@@ -15879,11 +16418,25 @@ function ChatAppInner({ openApp }) {
   };
 
   useEffect(() => {
+    // pagehide covers closing the tab/app: release camera+mic and tell peers.
+    const onHide = () => {
+      try {
+        if (leaveVoiceRef.current && (voiceSigRef.current || localStreamRef.current)) {
+          leaveVoiceRef.current();
+        }
+      } catch (_) {}
+    };
+    window.addEventListener("pagehide", onHide);
     return () => {
-      leaveVoice();
+      window.removeEventListener("pagehide", onHide);
+      // Use the newest closure (the first-render one has userEmail === "").
+      try {
+        if (leaveVoiceRef.current) leaveVoiceRef.current();
+      } catch (_) {}
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // VOICE-ENGINE:END
 
 
   const canModerateChat = () => {
@@ -18293,6 +18846,17 @@ function ChatAppInner({ openApp }) {
             </span>
           </div>
         ))}
+        {inVoice && (voiceCamOn || voicePeers.some(p => p.camera)) && (
+          <VoiceVideoGrid
+            selfName={displayName || userEmail || "You"}
+            selfAvatar={avatarMap[String(userEmail || "").toLowerCase()] || ""}
+            selfStream={localVideoStream}
+            selfCameraOn={voiceCamOn}
+            selfSpeaking={iAmSpeaking}
+            peers={voicePeers}
+            avatarMap={avatarMap}
+          />
+        )}
 
         </>
         )}
@@ -18359,9 +18923,20 @@ function ChatAppInner({ openApp }) {
                 ? "Connecting…"
                 : voiceStatus}
             </div>
+            {voiceCamError && <div className="voice-cam-note" role="status">{voiceCamError}</div>}
             <div className="voice-dock-row">
               <button type="button" className="notes-btn" onClick={toggleVoiceMute}>
                 {voiceMuted ? "🔇 Unmute" : "🎤 Mute"}
+              </button>
+              <button
+                type="button"
+                className={"notes-btn" + (voiceCamOn ? " voice-cam-active" : "")}
+                onClick={toggleVoiceCamera}
+                disabled={voiceCamBusy}
+                aria-pressed={voiceCamOn}
+                title={voiceCamOn ? "Turn camera off" : "Turn camera on"}
+              >
+                {voiceCamBusy ? "📷 …" : voiceCamOn ? "📹 Stop cam" : "📷 Camera"}
               </button>
               <button type="button" className="notes-btn" onClick={toggleVoiceDeafen}>
                 {voiceDeafened ? "🔊 Undeafen" : "🎧 Deafen"}
